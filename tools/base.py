@@ -55,6 +55,8 @@ class BaseTool(ABC):
     # None infers from the name; clients use these hints to auto-approve reads and confirm deletes.
     read_only: ClassVar[bool | None] = None
     destructive: ClassVar[bool | None] = None
+    # None uses Settings.tool_timeout_s. Long bulk writes set a higher value.
+    timeout_s: ClassVar[float | None] = None
 
     @classmethod
     def is_read_only(cls) -> bool:

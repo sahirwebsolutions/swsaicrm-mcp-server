@@ -1,4 +1,4 @@
-"""Duplicate-contact pre-check — FastAPI /api/v1/contacts?search=.
+"""Duplicate-contact pre-check — FastAPI /api/v1/contacts/duplicates/check.
 
 Call this BEFORE create_contact so the AI can avoid creating a duplicate. Matches by
 email, then phone, then name (most→least reliable). Read-only.
@@ -40,47 +40,36 @@ class CheckDuplicatesTool(BaseTool):
     def input_schema(cls) -> dict[str, Any]:
         return CheckDuplicatesParams.model_json_schema()
 
-    async def _search(self, ctx: ToolContext, ws: str, term: str) -> list[dict[str, Any]]:
-        resp = await ctx.client._request_with_retries(
-            "GET",
-            "/api/v1/contacts",
-            auth=ctx.auth,
-            params={"workspace_id": ws, "search": term, "limit": 5},
-        )
-        body = ctx.client.raise_for_status(resp)
-        rows = body.get("data") if isinstance(body, dict) else body
-        return [r for r in (rows or []) if isinstance(r, dict)]
-
     async def run(self, ctx: ToolContext, params: dict[str, Any]) -> dict[str, Any]:
         p = validate_args(params, CheckDuplicatesParams)
         ws = ctx.auth.workspace_id
-
-        matched_by: str | None = None
-        matches: list[dict[str, Any]] = []
-        for field, term in (("email", p.email), ("phone", p.phone), ("name", p.name)):
-            if not term:
-                continue
-            found = await self._search(ctx, ws, str(term).strip())
-            if found:
-                matched_by = field
-                matches = found
-                break
-
+        query: dict[str, Any] = {"workspace_id": ws}
+        if p.email:
+            query["email"] = str(p.email).strip()
+        if p.phone:
+            query["phone"] = str(p.phone).strip()
+        if p.name:
+            query["name"] = str(p.name).strip()
+        resp = await ctx.client._request_with_retries(
+            "GET",
+            "/api/v1/contacts/duplicates/check",
+            auth=ctx.auth,
+            params=query,
+        )
+        body = ctx.client.raise_for_status(resp)
+        if not isinstance(body, dict):
+            body = {}
+        matches = body.get("matches") if isinstance(body.get("matches"), list) else []
         slim = [
             {
                 "id": m.get("id"),
-                "name": (
-                    m.get("name")
-                    or " ".join(
-                        x for x in [m.get("first_name"), m.get("last_name")] if x
-                    ).strip()
-                    or None
-                ),
+                "name": m.get("name"),
                 "email": m.get("email"),
                 "phone": m.get("phone") or m.get("phone_number"),
                 "status": m.get("status"),
             }
             for m in matches
+            if isinstance(m, dict)
         ]
         te = ToolExecuteContext(
             user_id=ctx.auth.user_id,
@@ -89,9 +78,9 @@ class CheckDuplicatesTool(BaseTool):
         )
         return self.wrap_result(
             {
-                "is_duplicate": bool(slim),
-                "matched_by": matched_by,
-                "count": len(slim),
+                "is_duplicate": bool(body.get("is_duplicate") or slim),
+                "matched_by": body.get("matched_by"),
+                "count": int(body.get("count") or len(slim)),
                 "matches": slim,
             },
             te,

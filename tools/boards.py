@@ -18,12 +18,19 @@ class ListBoardsParams(BaseModel):
     model_config = {"extra": "forbid"}
 
 
+_OWN_TASKS_HELP = (
+    "When true, each member sees a task only if they are assigned, following it, "
+    "or @mentioned, including in comments. The board owner and anyone with View all tasks still see every task."
+)
+
+
 class CreateBoardParams(BaseModel):
     model_config = {"extra": "forbid"}
 
     name: str = Field(..., min_length=1, max_length=255)
     description: str | None = Field(None, max_length=2000)
     is_private: bool = True
+    participant_tasks_only: bool = Field(False, description=_OWN_TASKS_HELP)
 
 
 class UpdateBoardParams(BaseModel):
@@ -34,6 +41,10 @@ class UpdateBoardParams(BaseModel):
     description: str | None = Field(None, max_length=2000)
     is_default: bool | None = None
     is_private: bool | None = None
+    participant_tasks_only: bool | None = Field(
+        None,
+        description=_OWN_TASKS_HELP + " Omit this field to leave the current value unchanged.",
+    )
 
 
 class DeleteBoardParams(BaseModel):
@@ -46,7 +57,7 @@ class ListBoardsTool(BaseTool):
     name: ClassVar[str] = "list_boards"
     description: ClassVar[str] = (
         "Use when the user wants to see the task boards (kanban) in the workspace, or to "
-        "find a board id before creating/moving a task. Read-only."
+        "find a board id before creating/moving a task. Each board includes participant_tasks_only. Read-only."
     )
 
     @classmethod
@@ -82,7 +93,8 @@ class ListBoardsTool(BaseTool):
 class CreateBoardTool(BaseTool):
     name: ClassVar[str] = "create_board"
     description: ClassVar[str] = (
-        "Use when the user wants to add a new task board (kanban) to organize tasks."
+        "Use when the user wants to add a new task board (kanban) to organize tasks. "
+        "Set participant_tasks_only when each member should see only the tasks they are on."
     )
 
     @classmethod
@@ -112,6 +124,7 @@ class CreateBoardTool(BaseTool):
             "description": p.description,
             "is_private": p.is_private,
             "is_default": False,
+            "participant_tasks_only": p.participant_tasks_only,
         }
         body = {k: v for k, v in body.items() if v is not None}
         try:
@@ -161,7 +174,8 @@ class CreateBoardTool(BaseTool):
 class UpdateBoardTool(BaseTool):
     name: ClassVar[str] = "update_board"
     description: ClassVar[str] = (
-        "Use when the user wants to rename or reconfigure an existing task board."
+        "Use when the user wants to rename a task board or change its settings, "
+        "including turning participant_tasks_only on or off later."
     )
 
     @classmethod
@@ -184,9 +198,7 @@ class UpdateBoardTool(BaseTool):
         if dup is not None:
             return dup
 
-        idem = compute_stable_update_idempotency_key(
-            ws, self.name, self.version, str(p.board_id), "update_fields"
-        )
+        idem = compute_idempotency_key(ws, self.name, self.version, snap)
 
         patch: dict[str, Any] = {}
         if p.name is not None:
@@ -197,6 +209,8 @@ class UpdateBoardTool(BaseTool):
             patch["is_default"] = p.is_default
         if p.is_private is not None:
             patch["is_private"] = p.is_private
+        if p.participant_tasks_only is not None:
+            patch["participant_tasks_only"] = p.participant_tasks_only
         if not patch:
             raise ValueError("At least one field must be provided")
 
@@ -206,6 +220,7 @@ class UpdateBoardTool(BaseTool):
                 "PUT",
                 path,
                 auth=ctx.auth,
+                params={"workspace_id": ws},
                 json_body=patch,
                 idempotency_key=idem,
             )

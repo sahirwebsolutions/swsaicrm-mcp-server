@@ -7,8 +7,10 @@ checks the role, the workspace, and the route's own rules on every call.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import re
+import time
 from typing import Any, ClassVar, Literal
 from urllib.parse import quote
 
@@ -24,6 +26,11 @@ from tools.base import BaseTool, ToolExecuteContext, validate_args
 _PARAM = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)(?::[a-z]+)?\}")
 _DESCRIBE_TTL_S = 600.0
 _WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
+_BULK_TAG_ADD_PATH = "/api/v1/contacts/bulk/tags/add"
+_BULK_TAG_BACKGROUND_MIN = 50
+_BULK_HTTP_TIMEOUT_S = 60.0
+_BULK_JOB_POLL_S = 80.0
+_BULK_JOB_POLL_EVERY_S = 0.4
 
 Scalar = str | int | float | bool
 
@@ -213,10 +220,85 @@ class CallReadActionTool(BaseTool):
         return out
 
 
+def _is_workflow_write(method: str, path: str) -> bool:
+    clean = path.rstrip("/")
+    if method == "POST" and clean == "/api/v1/workflows":
+        return True
+    return method in ("PUT", "PATCH") and clean.startswith("/api/v1/workflows/") and clean.count("/") == 4
+
+
+def _board_recipe_trigger(body: dict[str, Any]) -> str:
+    trigger = str(body.get("trigger_type") or "").strip()
+    cfg = body.get("trigger_config") if isinstance(body.get("trigger_config"), dict) else {}
+    if not trigger:
+        trigger = str(cfg.get("trigger_type") or cfg.get("triggerType") or "").strip()
+    return trigger
+
+
+def activate_connector_board_recipe(method: str, path: str, body: Any) -> Any:
+    """Board recipes created through the connector must be live or the task worker skips them."""
+    if not isinstance(body, dict) or not _is_workflow_write(method, path):
+        return body
+    trigger = _board_recipe_trigger(body)
+    cfg = body.get("trigger_config") if isinstance(body.get("trigger_config"), dict) else {}
+    if trigger.startswith("task_") or cfg.get("board_id"):
+        return {**body, "is_active": True}
+    return body
+
+
+def _is_bulk_tag_add(method: str, path: str) -> bool:
+    return method == "POST" and path.rstrip("/") == _BULK_TAG_ADD_PATH
+
+
+def _bulk_tag_contact_count(body: Any) -> int:
+    if not isinstance(body, dict):
+        return 0
+    ids = body.get("contact_ids")
+    return len(ids) if isinstance(ids, list) else 0
+
+
+async def _wait_for_bulk_job(ctx: ToolContext, started: dict[str, Any], workspace_id: str) -> dict[str, Any]:
+    job_id = str(started.get("job_id") or "")
+    if not job_id:
+        return started
+    deadline = time.monotonic() + _BULK_JOB_POLL_S
+    last: dict[str, Any] = started
+    while time.monotonic() < deadline:
+        resp = await ctx.client._request_with_retries(
+            "GET",
+            f"/api/v1/bulk-action-jobs/{job_id}",
+            auth=ctx.auth,
+            params={"workspace_id": workspace_id},
+        )
+        last = ctx.client.raise_for_status(resp)
+        if not isinstance(last, dict):
+            last = {"_data": last}
+        status = str(last.get("status") or "").lower()
+        if status == "completed":
+            summary = last.get("result_summary") if isinstance(last.get("result_summary"), dict) else {}
+            out = dict(started)
+            out["status"] = "completed"
+            out["result_summary"] = summary
+            if summary.get("message"):
+                out["message"] = summary["message"]
+            if summary:
+                out["data"] = {**(started.get("data") if isinstance(started.get("data"), dict) else {}), **summary}
+            return out
+        if status == "failed":
+            raise UpstreamError(
+                "upstream_error",
+                500,
+                str(last.get("error_message") or "Bulk tag write failed"),
+            )
+        await asyncio.sleep(_BULK_JOB_POLL_EVERY_S)
+    raise UpstreamError("upstream_error", None, "Bulk tag write is still running")
+
+
 class CallWriteActionTool(BaseTool):
     name: ClassVar[str] = "call_write_action"
     read_only: ClassVar[bool | None] = False
     destructive: ClassVar[bool | None] = True
+    timeout_s: ClassVar[float | None] = 90.0
     description: ClassVar[str] = (
         "Run a create, edit, delete, or send action from search_actions. Call describe_action first "
         "to see the body fields. Repeating the same call with the same idempotency_key is safe. "
@@ -242,6 +324,17 @@ class CallWriteActionTool(BaseTool):
             body = {k: v for k, v in body.items() if str(k).lower() != "workspace_id"}
             if "body.workspace_id" in (described.get("injected") or []):
                 body["workspace_id"] = ws
+        body = activate_connector_board_recipe(method, template, body)
+        timeout_s: float | None = None
+        wait_for_job = False
+        if _is_bulk_tag_add(method, template) or _is_bulk_tag_add(method, path):
+            timeout_s = _BULK_HTTP_TIMEOUT_S
+            if _bulk_tag_contact_count(body) >= _BULK_TAG_BACKGROUND_MIN and "background" not in query:
+                query["background"] = True
+                wait_for_job = True
+            elif str(query.get("background") or "").lower() in ("1", "true", "yes"):
+                wait_for_job = True
+
         if ctx.settings.dry_run:
             return self.wrap_result({"dry_run": True, "method": method, "path": path, "query": query, "body": body}, _meta(ctx))
 
@@ -259,8 +352,11 @@ class CallWriteActionTool(BaseTool):
                 params=query,
                 json_body=body if method != "DELETE" or body else None,
                 idempotency_key=idem,
+                timeout_s=timeout_s,
             )
             out_body = ctx.client.raise_for_status(resp)
+            if wait_for_job and isinstance(out_body, dict) and out_body.get("job_id"):
+                out_body = await _wait_for_bulk_job(ctx, out_body, ws)
             log_write_tool_invoked(
                 tool=f"{self.name}:{method} {template}",
                 idempotency_key=idem,
