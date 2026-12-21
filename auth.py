@@ -68,9 +68,17 @@ def decode_bearer_jwt(bearer_token: str, *, secret: str, algorithms: list[str]) 
 
 
 def auth_headers(ctx: AuthContext, request_id: str) -> dict[str, str]:
-    return {
+    from context_state import app_client_var
+
+    headers = {
         "Authorization": f"Bearer {ctx.token}",
         "X-User-Id": ctx.user_id,
         "X-Workspace-Id": ctx.workspace_id,
         "X-Request-Id": request_id,
     }
+    if request_id:
+        headers["X-Tool-Call-Id"] = request_id
+    client_name = app_client_var.get()
+    if client_name:
+        headers["X-App-Client"] = client_name
+    return headers

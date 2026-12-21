@@ -76,7 +76,7 @@ async def execute_via_unified(
         return {"success": False, "error": exc.message, "error_code": exc.code}
     if not isinstance(out, dict):
         return {"success": False, "error": "invalid_unified_response"}
-    return {
+    result: dict[str, Any] = {
         "data": out.get("data") or {},
         "_meta": {
             "transport": "unified_executor",
@@ -85,3 +85,7 @@ async def execute_via_unified(
             "success": out.get("success"),
         },
     }
+    if out.get("success") is False:
+        result["error_code"] = out.get("error_code")
+        result["error_message"] = out.get("error_message")
+    return result

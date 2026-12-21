@@ -12,15 +12,11 @@ ALLOW_TTL_S = 45.0
 DENY_TTL_S = 15.0
 
 
-async def allowed_tools(
-    client: CRMClient,
-    cache: Any,
-    auth: AuthContext,
-) -> tuple[set[str], str | None]:
+async def _session(client: CRMClient, cache: Any, auth: AuthContext) -> dict[str, Any]:
     key = "api-allow:" + hashlib.sha256(auth.token.encode("utf-8")).hexdigest()
     cached = cache.get(key)
     if isinstance(cached, dict):
-        return set(cached.get("tools") or []), cached.get("error")
+        return cached
 
     try:
         response = await client._request_with_retries(
@@ -31,9 +27,25 @@ async def allowed_tools(
         )
         body = client.raise_for_status(response)
     except UpstreamError as exc:
-        cache.set(key, {"tools": [], "error": exc.message}, ttl_s=DENY_TTL_S)
-        return set(), exc.message or "This connection cannot use the API"
+        denied = {"tools": [], "callable": [], "error": exc.message or "This connection cannot use the API"}
+        cache.set(key, denied, ttl_s=DENY_TTL_S)
+        return denied
 
     names = [str(name) for name in (body.get("tools") or []) if name]
-    cache.set(key, {"tools": names, "error": None}, ttl_s=ALLOW_TTL_S)
-    return set(names), None
+    callable_names = [str(name) for name in (body.get("callable_tools") or names) if name]
+    entry = {"tools": names, "callable": callable_names, "error": None}
+    cache.set(key, entry, ttl_s=ALLOW_TTL_S)
+    return entry
+
+
+async def allowed_tools(
+    client: CRMClient,
+    cache: Any,
+    auth: AuthContext,
+    *,
+    for_call: bool = False,
+) -> tuple[set[str], str | None]:
+    """Tools to list, or with ``for_call`` the tools that may run (listed plus retiring ones)."""
+    entry = await _session(client, cache, auth)
+    names = entry.get("callable") if for_call else entry.get("tools")
+    return set(names or []), entry.get("error")

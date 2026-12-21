@@ -177,7 +177,7 @@ def build_starlette_app(
                 "authorization_servers": [base],
                 "bearer_methods_supported": ["header"],
                 "scopes_supported": [SCOPE],
-                "resource_name": "SWS CRM",
+                "resource_name": "SWS Agent",
             }
         )
 
@@ -191,10 +191,10 @@ def build_starlette_app(
                 "authorization_endpoint": f"{app_url}/settings/api-access" if app_url else "",
                 "token_endpoint": f"{api}/api/v1/api-access/oauth/token" if api else "",
                 "registration_endpoint": f"{base}/register",
-                "scopes_supported": [SCOPE],
+                "scopes_supported": [SCOPE, "read", "write", "send"],
                 "response_types_supported": ["code"],
-                "grant_types_supported": ["authorization_code"],
-                "token_endpoint_auth_methods_supported": ["none"],
+                "grant_types_supported": ["authorization_code", "refresh_token"],
+                "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
                 "code_challenge_methods_supported": ["S256"],
             }
         )
@@ -222,7 +222,7 @@ def build_starlette_app(
                 "client_id_issued_at": int(time.time()),
                 "client_name": name,
                 "redirect_uris": uris,
-                "grant_types": ["authorization_code"],
+                "grant_types": ["authorization_code", "refresh_token"],
                 "response_types": ["code"],
                 "token_endpoint_auth_method": "none",
                 "scope": SCOPE,

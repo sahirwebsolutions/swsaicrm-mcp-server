@@ -10,6 +10,8 @@ import os
 bearer_header_var: contextvars.ContextVar[str | None] = contextvars.ContextVar("bearer_header", default=None)
 # Caller identity for cache keys: results visible to one member must not serve another.
 cache_principal_var: contextvars.ContextVar[str] = contextvars.ContextVar("cache_principal", default="")
+# MCP client name from initialize (e.g. "claude-ai"); the CRM shows it in "through MCP – Claude".
+app_client_var: contextvars.ContextVar[str] = contextvars.ContextVar("app_client", default="")
 
 
 def is_api_connection_token() -> bool:
