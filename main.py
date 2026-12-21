@@ -29,10 +29,11 @@ from access_gate import allowed_tools
 from auth import AuthError, decode_bearer_jwt
 from cache import TtlCache
 from canonical import canonical_json
+from catalog_bridge import CatalogBridge
 from client import CRMClient, UpstreamError
 from coalescing import RequestCoalescer
 from config import Settings, load_settings
-from context_state import cache_principal_var, resolve_raw_bearer_token
+from context_state import app_client_var, cache_principal_var, resolve_raw_bearer_token
 from circuit_breaker import EndpointCircuitBreaker
 from http_app import build_starlette_app
 from input_normalize import normalize_raw_params
@@ -79,7 +80,18 @@ def _build_server_and_handlers(
     coalescer: RequestCoalescer,
     write_guard: WriteGuard,
 ) -> tuple[Server, Any]:
-    server = Server("crm-mcp", version="1.0.0")
+    server = Server("SWS Agent", version="1.0.0")
+    bridge = CatalogBridge(registry)
+
+    def _note_client() -> None:
+        try:
+            params = server.request_context.session.client_params
+        except LookupError:
+            return
+        info = getattr(params, "clientInfo", None) if params else None
+        name = str(getattr(info, "name", "") or "").strip()
+        if name:
+            app_client_var.set(name[:60])
 
     @server.list_tools()
     async def _list_tools() -> list[types.Tool]:
@@ -94,8 +106,12 @@ def _build_server_and_handlers(
             )
         except AuthError:
             return []
+        _note_client()
         names, _reason = await allowed_tools(client, cache, auth)
-        visible = [cls for cls in classes if cls.name in names]
+        visible: list[type[BaseTool]] = [cls for cls in classes if cls.name in names]
+        if any(name not in registry for name in names):
+            catalog = await bridge.tools(client, auth)
+            visible.extend(catalog[name] for name in sorted(names) if name in catalog)
         return mcp_tool_definitions(visible)
 
     @server.call_tool()
@@ -139,6 +155,7 @@ def _build_server_and_handlers(
 
         uid, wid = auth.user_id, auth.workspace_id
         cache_principal_var.set(auth.user_id)
+        _note_client()
 
         rl = await limiter.check(user_id=auth.user_id, workspace_id=auth.workspace_id)
         if not rl.ok:
@@ -148,12 +165,12 @@ def _build_server_and_handlers(
                 "retry_after": max(1, int(math.ceil(rl.retry_after_s))),
             }
 
-        tool_cls = registry.get(name)
+        tool_cls = registry.get(name) or await bridge.get(client, auth, name)
         if not tool_cls:
             audit("unknown_tool")
             return {"error": "invalid_params", "message": f"Unknown tool: {name}"}
 
-        allowed, deny_reason = await allowed_tools(client, cache, auth)
+        allowed, deny_reason = await allowed_tools(client, cache, auth, for_call=True)
         if name not in allowed:
             audit("permission_denied")
             return {
@@ -191,7 +208,7 @@ def _build_server_and_handlers(
         try:
             result = await asyncio.wait_for(
                 coalescer.run(ckey, _execute),
-                timeout=settings.tool_timeout_s,
+                timeout=tool_cls.timeout_s or settings.tool_timeout_s,
             )
             latency_ms = (time.perf_counter() - t0) * 1000
             tool.log_event(

@@ -117,8 +117,8 @@ class _FakeClient:
         self.calls: list[dict[str, Any]] = []
         self.responses = responses or {}
 
-    async def _request_with_retries(self, method, path, *, auth, params=None, json_body=None, idempotency_key=None, headers=None):
-        self.calls.append({"method": method, "path": path, "params": params, "json": json_body, "idem": idempotency_key})
+    async def _request_with_retries(self, method, path, *, auth, params=None, json_body=None, idempotency_key=None, headers=None, timeout_s=None):
+        self.calls.append({"method": method, "path": path, "params": params, "json": json_body, "idem": idempotency_key, "timeout_s": timeout_s})
         return _Resp(self.responses.get(path, {"ok": True}))
 
     @staticmethod
@@ -164,14 +164,14 @@ def test_list_tasks_sends_real_filters():
 class _CatalogClient(_FakeClient):
     published = "GET /api/v1/contacts"
 
-    async def _request_with_retries(self, method, path, *, auth, params=None, json_body=None, idempotency_key=None, headers=None):
+    async def _request_with_retries(self, method, path, *, auth, params=None, json_body=None, idempotency_key=None, headers=None, timeout_s=None):
         if path == "/api/v1/api-access/actions/describe":
             self.calls.append({"method": method, "path": path, "params": params})
             if params["action"] != self.published:
                 return _Resp({"detail": "That action is not available to this connection. Search again."}, 404)
             return _Resp({"action": self.published, "injected": ["query.workspace_id"]})
         return await super()._request_with_retries(
-            method, path, auth=auth, params=params, json_body=json_body, idempotency_key=idempotency_key, headers=headers
+            method, path, auth=auth, params=params, json_body=json_body, idempotency_key=idempotency_key, headers=headers, timeout_s=timeout_s
         )
 
     @staticmethod
@@ -292,8 +292,10 @@ def test_discovery_and_registration(http_app):
         assert asm["authorization_endpoint"] == "https://app.example.test/settings/api-access"
         assert asm["token_endpoint"] == "https://api.example.test/api/v1/api-access/oauth/token"
         assert asm["registration_endpoint"] == "https://mcp.example.test/register"
+        assert "refresh_token" in asm["grant_types_supported"]
         reg = await c.post("/register", json={"client_name": "Claude", "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"]})
         assert reg.status_code == 201 and reg.json()["client_id"].startswith("Claude~")
+        assert reg.json()["grant_types"] == ["authorization_code", "refresh_token"]
         bad = await c.post("/register", json={"client_name": "x", "redirect_uris": ["http://evil.example/cb"]})
         assert bad.status_code == 400
 
@@ -318,7 +320,7 @@ def test_streamable_http_challenge_and_tools(http_app):
         auth = {**headers, "Authorization": f"Bearer {_token()}"}
         r = await c.post("/mcp", json=init, headers=auth)
         assert r.status_code == 200, r.text
-        assert r.json()["result"]["serverInfo"]["name"] == "crm-mcp"
+        assert r.json()["result"]["serverInfo"]["name"] == "SWS Agent"
         r = await c.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, headers=auth)
         names = {t["name"] for t in r.json()["result"]["tools"]}
         assert names == {"whoami", "list_tasks", "search_actions"}

@@ -55,6 +55,7 @@ class CRMClient:
         json_body: dict[str, Any] | None = None,
         idempotency_key: str | None = None,
         headers: dict[str, str] | None = None,
+        timeout_s: float | None = None,
     ) -> httpx.Response:
         """
         Optional conditional request headers (e.g. ``If-Match``, ``If-Unmodified-Since``)
@@ -82,12 +83,17 @@ class CRMClient:
         attempt = 0
         while True:
             try:
+                req_kwargs: dict[str, Any] = {
+                    "params": params,
+                    "json": json_body,
+                    "headers": h,
+                }
+                if timeout_s is not None:
+                    req_kwargs["timeout"] = timeout_s
                 resp = await self._client.request(
                     method_u,
                     url,
-                    params=params,
-                    json=json_body,
-                    headers=h,
+                    **req_kwargs,
                 )
                 if allow_retry and resp.status_code >= 500 and attempt < self._max_retries:
                     self._circuit.record_failure(circuit_key)
