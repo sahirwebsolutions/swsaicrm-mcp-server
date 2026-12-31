@@ -25,7 +25,7 @@ import mcp.types as types
 from mcp.server.lowlevel import NotificationOptions, Server
 from mcp.server.stdio import stdio_server
 
-from access_gate import allowed_tools
+from access_gate import UNAVAILABLE_REASON, allowed_tools
 from auth import AuthError, decode_bearer_jwt
 from cache import TtlCache
 from canonical import canonical_json
@@ -107,7 +107,10 @@ def _build_server_and_handlers(
         except AuthError:
             return []
         _note_client()
-        names, _reason = await allowed_tools(client, cache, auth)
+        names, reason = await allowed_tools(client, cache, auth)
+        if reason == UNAVAILABLE_REASON:
+            # Keep the session's tools during a CRM outage; every call is still checked before it runs.
+            return mcp_tool_definitions(list(classes))
         visible: list[type[BaseTool]] = [cls for cls in classes if cls.name in names]
         if any(name not in registry for name in names):
             catalog = await bridge.tools(client, auth)
@@ -171,6 +174,9 @@ def _build_server_and_handlers(
             return {"error": "invalid_params", "message": f"Unknown tool: {name}"}
 
         allowed, deny_reason = await allowed_tools(client, cache, auth, for_call=True)
+        if deny_reason == UNAVAILABLE_REASON:
+            audit("upstream_unavailable")
+            return {"error": "upstream_unavailable", "message": UNAVAILABLE_REASON, "retry_after": 5}
         if name not in allowed:
             audit("permission_denied")
             return {

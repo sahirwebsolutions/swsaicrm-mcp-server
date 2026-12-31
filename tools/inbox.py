@@ -23,6 +23,8 @@ class ListInboxConversationsTool(BaseTool):
     name: ClassVar[str] = "list_inbox_conversations"
     description: ClassVar[str] = (
         "List inbox conversations for the current workspace (email, WhatsApp, SMS, calls). "
+        "whatsapp_status says whether WhatsApp is syncing; when needs_reconnect is true, "
+        "messages after disconnected_since are missing. "
         "Read-only. Workspace is taken from auth context."
     )
 

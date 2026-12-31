@@ -88,7 +88,7 @@ Tests mock HTTP—**no live FastAPI** required.
 
 ## Versioning rules
 
-- **Server**: bump `Server("crm-mcp", version="…")` in `main.py` when protocol or global behavior changes.
+- **Server**: bump `Server("SWS Agent", version="…")` in `main.py` when protocol or global behavior changes.
 - **Tools**: bump each tool class’s `version` when parameters or semantics change; clients read `_meta.tool_version` in responses.
 - Keep changes backward compatible when possible; document breaking tool schema updates in release notes.
 

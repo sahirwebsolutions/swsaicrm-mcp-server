@@ -32,6 +32,10 @@ def safe_upstream_detail(body: Any) -> str:
             return d[:500]
         if isinstance(d, list) and d:
             return _validation_summary(d)[:500]
+        if isinstance(d, dict):
+            msg = d.get("message") or d.get("detail") or d.get("code")
+            if isinstance(msg, str) and msg.strip():
+                return msg[:500]
         err = body.get("error")
         if isinstance(err, str) and err.strip():
             return err[:500]
