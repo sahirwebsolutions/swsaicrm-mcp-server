@@ -8,7 +8,11 @@ from uuid import UUID
 
 from pydantic import BaseModel, EmailStr, Field
 
-from idempotency_keys import compute_idempotency_key, compute_stable_update_idempotency_key
+from idempotency_keys import (
+    compute_idempotency_key,
+    compute_stable_update_idempotency_key,
+    new_update_idempotency_key,
+)
 from unified_transport import execute_via_unified, routes_via_unified_executor
 from middleware import ToolContext
 from tool_logging import log_write_tool_invoked
@@ -353,13 +357,7 @@ class UpdateContactTool(BaseTool):
 
         ws = ctx.auth.workspace_id
         snap = p.model_dump(mode="json")
-        dup = guard_try_cached(ctx, self.name, ws, snap)
-        if dup is not None:
-            return dup
-
-        idem = compute_stable_update_idempotency_key(
-            ws, self.name, self.version, str(p.contact_id), "update_fields"
-        )
+        idem = new_update_idempotency_key()
 
         patch: dict[str, Any] = {}
         if p.first_name is not None:

@@ -10,7 +10,11 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from date_range import _today, parse_relative_range
-from idempotency_keys import compute_idempotency_key, compute_stable_update_idempotency_key
+from idempotency_keys import (
+    compute_idempotency_key,
+    compute_stable_update_idempotency_key,
+    new_update_idempotency_key,
+)
 from middleware import ToolContext
 from response_shape import fit
 from tool_logging import log_write_tool_invoked
@@ -297,9 +301,12 @@ async def _write(
     body: dict[str, Any] | None,
     idem: str,
     snap: dict[str, Any],
+    *,
+    reuse_recent: bool = True,
 ) -> dict[str, Any]:
     ws = ctx.auth.workspace_id
-    dup = guard_try_cached(ctx, tool.name, ws, snap)
+    # Updates pass False: the task may have changed since the same update last ran.
+    dup = guard_try_cached(ctx, tool.name, ws, snap) if reuse_recent else None
     if dup is not None:
         return dup
     try:
@@ -410,13 +417,8 @@ class UpdateTaskTool(BaseTool):
         if ctx.settings.dry_run:
             return self.wrap_result({"dry_run": True, "would_update_task_id": str(p.task_id), "changes": body}, _meta(ctx))
         snap = p.model_dump(mode="json")
-        idem = p.idempotency_key or compute_idempotency_key(
-            ctx.auth.workspace_id,
-            self.name,
-            self.version,
-            {k: v for k, v in snap.items() if v not in (None, False)},
-        )
-        return await _write(self, ctx, "PUT", f"/api/v1/tasks/{p.task_id}", body, idem, snap)
+        idem = p.idempotency_key or new_update_idempotency_key()
+        return await _write(self, ctx, "PUT", f"/api/v1/tasks/{p.task_id}", body, idem, snap, reuse_recent=False)
 
 
 class DeleteTaskTool(BaseTool):
@@ -461,8 +463,8 @@ class UpdateTaskStatusTool(BaseTool):
                 payload={"task_id": str(p.task_id), "status": status},
             )
             return self.wrap_result(out.get("data") or out, _meta(ctx))
-        idem = p.idempotency_key or compute_idempotency_key(
-            ctx.auth.workspace_id, self.name, self.version, {"task_id": str(p.task_id), "status": status}
-        )
+        idem = p.idempotency_key or new_update_idempotency_key()
         snap = p.model_dump(mode="json")
-        return await _write(self, ctx, "PUT", f"/api/v1/tasks/{p.task_id}", {"status": status}, idem, snap)
+        return await _write(
+            self, ctx, "PUT", f"/api/v1/tasks/{p.task_id}", {"status": status}, idem, snap, reuse_recent=False
+        )

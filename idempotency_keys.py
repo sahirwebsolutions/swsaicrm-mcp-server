@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import uuid
 from typing import Any
 
 from canonical import canonical_json
@@ -25,6 +26,16 @@ def compute_stable_update_idempotency_key(
         f"{workspace_id}:{tool_name}:{tool_version}:{resource_id}:{operation_type}"
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def new_update_idempotency_key() -> str:
+    """
+    One key per update call, shared by that call's own retries.
+
+    The API replays the saved answer for a repeated key for days. A key built from
+    the fields would make "done, pending, done" skip the last change.
+    """
+    return uuid.uuid4().hex
 
 
 def compute_idempotency_key(

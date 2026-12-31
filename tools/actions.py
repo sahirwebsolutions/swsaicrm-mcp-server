@@ -17,7 +17,7 @@ from urllib.parse import quote
 from pydantic import BaseModel, Field
 
 from client import UpstreamError
-from idempotency_keys import compute_idempotency_key
+from idempotency_keys import compute_idempotency_key, new_update_idempotency_key
 from middleware import ToolContext
 from response_shape import DEFAULT_MAX_CHARS, HARD_MAX_CHARS, fit
 from tool_logging import log_write_tool_invoked
@@ -27,6 +27,7 @@ _PARAM = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)(?::[a-z]+)?\}")
 _DESCRIBE_TTL_S = 600.0
 _WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 _BULK_TAG_ADD_PATH = "/api/v1/contacts/bulk/tags/add"
+_BULK_TASK_UPDATE_PATHS = ("/api/v1/tasks/bulk/update", "/api/v1/tasks/bulk/patch")
 _BULK_TAG_BACKGROUND_MIN = 50
 _BULK_HTTP_TIMEOUT_S = 60.0
 _BULK_JOB_POLL_S = 80.0
@@ -250,6 +251,10 @@ def _is_bulk_tag_add(method: str, path: str) -> bool:
     return method == "POST" and path.rstrip("/") == _BULK_TAG_ADD_PATH
 
 
+def _is_update(method: str, path: str) -> bool:
+    return method in ("PUT", "PATCH") or (method == "POST" and path.rstrip("/") in _BULK_TASK_UPDATE_PATHS)
+
+
 def _bulk_tag_contact_count(body: Any) -> int:
     if not isinstance(body, dict):
         return 0
@@ -338,12 +343,17 @@ class CallWriteActionTool(BaseTool):
         if ctx.settings.dry_run:
             return self.wrap_result({"dry_run": True, "method": method, "path": path, "query": query, "body": body}, _meta(ctx))
 
-        idem = p.idempotency_key or compute_idempotency_key(
-            ws,
-            self.name,
-            self.version,
-            {"user": ctx.auth.user_id, "method": method, "path": path, "query": query, "body": body},
-        )
+        if p.idempotency_key:
+            idem = p.idempotency_key
+        elif _is_update(method, path):
+            idem = new_update_idempotency_key()
+        else:
+            idem = compute_idempotency_key(
+                ws,
+                self.name,
+                self.version,
+                {"user": ctx.auth.user_id, "method": method, "path": path, "query": query, "body": body},
+            )
         try:
             resp = await ctx.client._request_with_retries(
                 method,

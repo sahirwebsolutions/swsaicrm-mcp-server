@@ -7,7 +7,11 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field
 
-from idempotency_keys import compute_idempotency_key, compute_stable_update_idempotency_key
+from idempotency_keys import (
+    compute_idempotency_key,
+    compute_stable_update_idempotency_key,
+    new_update_idempotency_key,
+)
 from middleware import ToolContext
 from tool_logging import log_write_tool_invoked
 from tools.base import BaseTool, ToolExecuteContext, validate_args
@@ -194,11 +198,7 @@ class UpdateBoardTool(BaseTool):
 
         ws = ctx.auth.workspace_id
         snap = p.model_dump(mode="json")
-        dup = guard_try_cached(ctx, self.name, ws, snap)
-        if dup is not None:
-            return dup
-
-        idem = compute_idempotency_key(ws, self.name, self.version, snap)
+        idem = new_update_idempotency_key()
 
         patch: dict[str, Any] = {}
         if p.name is not None:
